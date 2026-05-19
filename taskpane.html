@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8" />
+    <title>AFAS Intelligente Matching</title>
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: Segoe UI, sans-serif; background: #f5f5f5; padding: 20px; }
+        .container { max-width: 400px; margin: 0 auto; }
+        .header { background: linear-gradient(135deg, #3b82f6, #8b5cf6); color: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; }
+        .header h1 { font-size: 18px; margin-bottom: 5px; }
+        .header p { font-size: 12px; opacity: 0.9; }
+        
+        .section { background: white; padding: 15px; margin-bottom: 15px; border-radius: 8px; border: 1px solid #e0e0e0; }
+        .section h2 { font-size: 14px; color: #3b82f6; margin-bottom: 10px; }
+        
+        input, textarea { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 12px; font-family: monospace; margin-bottom: 10px; }
+        input:focus, textarea:focus { outline: none; border-color: #3b82f6; background: #f0f8ff; }
+        
+        button { width: 100%; padding: 12px; background: linear-gradient(135deg, #3b82f6, #2563eb); color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: 600; margin-bottom: 10px; }
+        button:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(59, 130, 246, 0.3); }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        
+        .results { background: #f0f8ff; padding: 10px; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 12px; margin-top: 10px; max-height: 200px; overflow-y: auto; }
+        .result-item { padding: 5px 0; border-bottom: 1px solid #ddd; }
+        .result-item:last-child { border: none; }
+        
+        .status { padding: 10px; border-radius: 4px; margin-top: 10px; font-size: 12px; text-align: center; }
+        .status.success { background: #d4edda; color: #155724; }
+        .status.error { background: #f8d7da; color: #721c24; }
+        .status.loading { background: #e2e3e5; color: #383d41; }
+        
+        .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #3b82f6; border-top: 2px solid transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>⚡ AFAS Matching</h1>
+            <p>Intelligente plaatsnaam correctie met Claude AI</p>
+        </div>
+
+        <div class="section">
+            <h2>🔑 API Sleutel</h2>
+            <input type="password" id="apiKey" placeholder="sk_ant_..." />
+        </div>
+
+        <div class="section">
+            <h2>📊 Huidige plaats</h2>
+            <textarea id="currentPlace" placeholder="Bijv: DenHaag" rows="2"></textarea>
+            
+            <h2>🎯 AFAS Referentie</h2>
+            <textarea id="afasReference" placeholder="Plak hier AFAS gegevens (plaats | code)" rows="4"></textarea>
+        </div>
+
+        <button onclick="matchPlace()">🤖 Intelligente Matching</button>
+        <button onclick="applyToCell()">✓ Toepassen in Excel</button>
+
+        <div id="status"></div>
+        <div id="results" class="results"></div>
+    </div>
+
+    <script>
+        Office.onReady((info) => {
+            if (info.host === Office.HostType.Excel) {
+                console.log("Excel Add-in ready");
+            }
+        });
+
+        async function matchPlace() {
+            const apiKey = document.getElementById('apiKey').value;
+            const currentPlace = document.getElementById('currentPlace').value;
+            const afasRef = document.getElementById('afasReference').value;
+
+            if (!apiKey) {
+                showStatus('❌ API sleutel nodig', 'error');
+                return;
+            }
+            if (!currentPlace || !afasRef) {
+                showStatus('❌ Vul plaats en AFAS data in', 'error');
+                return;
+            }
+
+            showStatus('<span class="spinner"></span> Matching...', 'loading');
+
+            try {
+                const response = await fetch('https://api.anthropic.com/v1/messages', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-api-key': apiKey
+                    },
+                    body: JSON.stringify({
+                        model: 'claude-opus-4-6',
+                        max_tokens: 500,
+                        messages: [{
+                            role: 'user',
+                            content: `Je bent een expert in Nederlandse plaatsnamen en AFAS.
+
+Huidige plaats: "${currentPlace}"
+AFAS referentie plaatsen:
+${afasRef}
+
+Vragen:
+1. Is "${currentPlace}" een geldige plaats?
+2. Wat is de AFAS-naam? (bijv. Den Haag = 's-Gravenhage)
+3. Wat is de landcode?
+
+Return ALLEEN JSON zonder extra tekst:
+{
+  "origineel": "${currentPlace}",
+  "afas_naam": "correct_name",
+  "code": "NL",
+  "betrouwbaarheid": 95,
+  "reden": "reason"
+}`
+                        }]
+                    })
+                });
+
+                const data = await response.json();
+                const text = data.content[0].text;
+                
+                // Parse JSON
+                const jsonMatch = text.match(/\{[\s\S]*\}/);
+                if (!jsonMatch) {
+                    showStatus('❌ Geen geldige response', 'error');
+                    return;
+                }
+
+                const result = JSON.parse(jsonMatch[0]);
+                displayResults(result);
+                window.lastResult = result;
+
+                showStatus('✅ Matching voltooid!', 'success');
+
+            } catch (error) {
+                showStatus('❌ ' + error.message, 'error');
+            }
+        }
+
+        function displayResults(result) {
+            const resultsDiv = document.getElementById('results');
+            resultsDiv.innerHTML = `
+                <div class="result-item"><strong>Origineel:</strong> ${result.origineel}</div>
+                <div class="result-item"><strong>AFAS Naam:</strong> ${result.afas_naam}</div>
+                <div class="result-item"><strong>Code:</strong> ${result.code}</div>
+                <div class="result-item"><strong>Betrouwbaarheid:</strong> ${result.betrouwbaarheid}%</div>
+                <div class="result-item"><strong>Reden:</strong> ${result.reden}</div>
+            `;
+        }
+
+        async function applyToCell() {
+            if (!window.lastResult) {
+                showStatus('❌ Voer eerst matching uit', 'error');
+                return;
+            }
+
+            try {
+                await Excel.run(async (context) => {
+                    const sheet = context.workbook.worksheets.getActiveWorksheet();
+                    const range = context.application.getSelectedRanges();
+                    
+                    // Schrijf resultaten naar actieve cel en volgende cellen
+                    sheet.getRange("B2").values = [[window.lastResult.afas_naam]];
+                    sheet.getRange("C2").values = [[window.lastResult.code]];
+                    sheet.getRange("D2").values = [['✓ Claude AI']];
+
+                    await context.sync();
+                    showStatus('✅ Gewritten naar Excel!', 'success');
+                });
+            } catch (error) {
+                showStatus('❌ Fout bij schrijven naar Excel: ' + error.message, 'error');
+            }
+        }
+
+        function showStatus(msg, type) {
+            const statusDiv = document.getElementById('status');
+            statusDiv.innerHTML = `<div class="status ${type}">${msg}</div>`;
+        }
+    </script>
+</body>
+</html>
